@@ -76,13 +76,20 @@ class DesktopAccountStore(
             visitorData = session.visitorData,
             account = session.account?.let(AccountInfoDto::from)
         )
-        db.setSetting(KEY_AUTH_SESSION, NetworkClient.json.encodeToString(payload))
+        val rawJson = NetworkClient.json.encodeToString(payload)
+        db.setSetting(KEY_AUTH_SESSION, DesktopSecretCrypto.encrypt(rawJson))
     }
 
     private fun loadFromDb(): AuthSession? {
         val raw = db.getSetting(KEY_AUTH_SESSION) ?: return null
-        return runCatching {
-            val stored = NetworkClient.json.decodeFromString<StoredAuth>(raw)
+        val wasEncrypted = DesktopSecretCrypto.isEncrypted(raw)
+        val jsonText = if (wasEncrypted) {
+            DesktopSecretCrypto.decrypt(raw) ?: return null
+        } else {
+            raw
+        }
+        val session = runCatching {
+            val stored = NetworkClient.json.decodeFromString<StoredAuth>(jsonText)
             if (!SapisidAuth.hasValidAuthCookies(stored.cookie)) return null
             AuthSession(
                 cookie = stored.cookie,
@@ -90,7 +97,12 @@ class DesktopAccountStore(
                 visitorData = stored.visitorData,
                 account = stored.account?.toModel()
             )
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        if (!wasEncrypted && DesktopSecretCrypto.isWindows()) {
+            runCatching { persist(session) }
+        }
+        return session
     }
 
     companion object {

@@ -91,7 +91,6 @@ class DesktopGoogleLoginManager(
                 "--app=$YTM_SIGNIN_URL",
                 "--user-data-dir=${loginProfileDir.absolutePath}",
                 "--remote-debugging-port=$cdpPort",
-                "--remote-allow-origins=*",
                 "--window-size=540,740",
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -347,6 +346,9 @@ class DesktopGoogleLoginManager(
         params: JsonObject = buildJsonObject {},
         timeoutMs: Long = 5_000L
     ): JsonObject? {
+        if (!wsUrl.startsWith("ws://127.0.0.1:")) {
+            return null
+        }
         val future = CompletableFuture<JsonObject?>()
         val payload = buildJsonObject {
             put("id", 1)

@@ -5,14 +5,16 @@ import com.zukatune.app.model.AccountInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 /**
  * Local credential store kept in a dedicated SharedPreferences file (`zukatune_auth`)
- * explicitly excluded from Android cloud/device backup rules.
+ * encrypted with Android Keystore AES-GCM and excluded from Android cloud/device backup rules.
  */
 class AccountStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(
         PREFS_NAME,
         Context.MODE_PRIVATE
     )
@@ -38,9 +40,9 @@ class AccountStore(context: Context) {
         val cleanVisitor = visitorData?.trim()?.takeIf { it.isNotBlank() }
 
         prefs.edit()
-            .putString(KEY_COOKIE, trimmed)
-            .putString(KEY_DATA_SYNC_ID, cleanDataSync)
-            .putString(KEY_VISITOR_DATA, cleanVisitor)
+            .putString(KEY_COOKIE, AndroidAuthCrypto.encrypt(trimmed) ?: trimmed)
+            .putString(KEY_DATA_SYNC_ID, cleanDataSync?.let { AndroidAuthCrypto.encrypt(it) ?: it })
+            .putString(KEY_VISITOR_DATA, cleanVisitor?.let { AndroidAuthCrypto.encrypt(it) ?: it })
             .apply {
                 if (account != null) {
                     putString(KEY_NAME, account.name)
@@ -81,11 +83,53 @@ class AccountStore(context: Context) {
     fun logout() {
         prefs.edit().clear().apply()
         _session.value = null
+        clearWebViewDataDirs()
+    }
+
+    private fun clearWebViewDataDirs() {
+        Thread({
+            val dataDir = runCatching { appContext.dataDir }.getOrNull() ?: return@Thread
+            for (dirName in listOf("app_webview", "app_webview_login")) {
+                runCatching {
+                    val dir = File(dataDir, dirName)
+                    if (dir.exists()) dir.deleteRecursively()
+                }
+            }
+        }, "ZukaTune-WebViewCleanup").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun readStoredSession(): AuthSession? {
-        val cookie = prefs.getString(KEY_COOKIE, null)?.trim() ?: return null
+        val rawCookie = prefs.getString(KEY_COOKIE, null)?.trim() ?: return null
+        var needsMigration = false
+        val cookie = if (AndroidAuthCrypto.isEncrypted(rawCookie)) {
+            AndroidAuthCrypto.decrypt(rawCookie)?.trim() ?: return null
+        } else {
+            needsMigration = true
+            rawCookie
+        }
         if (!SapisidAuth.hasValidAuthCookies(cookie)) return null
+
+        val (rawDataSync, dsPlain) = readDecryptedField(KEY_DATA_SYNC_ID)
+        val (rawVisitor, vdPlain) = readDecryptedField(KEY_VISITOR_DATA)
+        if (dsPlain || vdPlain) needsMigration = true
+
+        val cleanDataSync = SapisidAuth.normalizeDelegatedDataSyncId(rawDataSync)
+        val cleanVisitor = rawVisitor?.trim()?.takeIf { it.isNotBlank() }
+
+        if (needsMigration) {
+            val encCookie = AndroidAuthCrypto.encrypt(cookie)
+            if (encCookie != null) {
+                prefs.edit()
+                    .putString(KEY_COOKIE, encCookie)
+                    .putString(KEY_DATA_SYNC_ID, cleanDataSync?.let { AndroidAuthCrypto.encrypt(it) ?: it })
+                    .putString(KEY_VISITOR_DATA, cleanVisitor?.let { AndroidAuthCrypto.encrypt(it) ?: it })
+                    .apply()
+            }
+        }
+
         val name = prefs.getString(KEY_NAME, null)
         val account = if (!name.isNullOrBlank()) {
             AccountInfo(
@@ -99,10 +143,20 @@ class AccountStore(context: Context) {
         }
         return AuthSession(
             cookie = cookie,
-            dataSyncId = SapisidAuth.normalizeDelegatedDataSyncId(prefs.getString(KEY_DATA_SYNC_ID, null)),
-            visitorData = prefs.getString(KEY_VISITOR_DATA, null),
+            dataSyncId = cleanDataSync,
+            visitorData = cleanVisitor,
             account = account
         )
+    }
+
+    private fun readDecryptedField(key: String): Pair<String?, Boolean> {
+        val raw = prefs.getString(key, null)?.trim()
+        if (raw.isNullOrEmpty()) return null to false
+        return if (AndroidAuthCrypto.isEncrypted(raw)) {
+            AndroidAuthCrypto.decrypt(raw) to false
+        } else {
+            raw to true
+        }
     }
 
     companion object {

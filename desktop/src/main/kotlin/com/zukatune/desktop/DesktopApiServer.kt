@@ -115,6 +115,8 @@ class DesktopApiServer(
 
             exchange.responseHeaders.set("Content-Type", contentType)
             exchange.responseHeaders.set("Cache-Control", "no-store")
+            exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
+            exchange.responseHeaders.set("X-Frame-Options", "DENY")
             if (method == "HEAD") {
                 exchange.responseHeaders.set("Content-Length", bytes.size.toString())
                 exchange.sendResponseHeaders(200, -1)
@@ -133,6 +135,10 @@ class DesktopApiServer(
     private fun handleApiSafe(exchange: HttpExchange) {
         val path = exchange.requestURI.path.orEmpty()
         try {
+            if (!isRequestAllowed(exchange)) {
+                sendJson(exchange, 403, SimpleOkDto(ok = false, message = "Forbidden origin"))
+                return
+            }
             if (path.startsWith("/api/stream/")) {
                 val videoId = decodePathSegment(path.removePrefix("/api/stream/"))
                 container.audioStreamProxy.handle(exchange, videoId)
@@ -619,8 +625,36 @@ class DesktopApiServer(
         val bytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
         exchange.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
         exchange.responseHeaders.set("Cache-Control", "no-store")
+        exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        exchange.responseHeaders.set("X-Frame-Options", "DENY")
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun isRequestAllowed(exchange: HttpExchange): Boolean {
+        val localPort = port
+        val host = exchange.requestHeaders.getFirst("Host")?.trim()
+        if (!host.isNullOrEmpty() &&
+            !host.equals("127.0.0.1:$localPort", ignoreCase = true) &&
+            !host.equals("localhost:$localPort", ignoreCase = true)
+        ) {
+            return false
+        }
+        val origin = exchange.requestHeaders.getFirst("Origin")?.trim()
+        if (!origin.isNullOrEmpty() &&
+            !origin.equals("http://127.0.0.1:$localPort", ignoreCase = true) &&
+            !origin.equals("http://localhost:$localPort", ignoreCase = true)
+        ) {
+            return false
+        }
+        val fetchSite = exchange.requestHeaders.getFirst("Sec-Fetch-Site")?.trim()
+        if (!fetchSite.isNullOrEmpty() &&
+            !fetchSite.equals("same-origin", ignoreCase = true) &&
+            !fetchSite.equals("none", ignoreCase = true)
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun sendEmpty(exchange: HttpExchange, status: Int) {

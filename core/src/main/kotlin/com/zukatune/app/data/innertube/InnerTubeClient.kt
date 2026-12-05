@@ -401,6 +401,9 @@ class InnerTubeClient(
     ): Int = withContext(Dispatchers.IO) {
         val session = sessionProvider()?.takeIf { it.isLoggedIn } ?: return@withContext -1
         val parsed = url.toHttpUrlOrNull() ?: return@withContext -1
+        if (parsed.scheme != "https" || !isAllowedAuthHost(parsed.host)) {
+            return@withContext -1
+        }
         val urlBuilder = parsed.newBuilder()
         params.forEach { (k, v) -> urlBuilder.setQueryParameter(k, v) }
         val finalUrl = urlBuilder.build()
@@ -777,6 +780,11 @@ class InnerTubeClient(
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun isAllowedAuthHost(host: String): Boolean {
+            val normalized = host.trim().lowercase(Locale.US)
+            return normalized == "youtube.com" || normalized.endsWith(".youtube.com")
+        }
 
         val CLIENT_VISIONOS = PlayerClientProfile(
             id = "VISIONOS",

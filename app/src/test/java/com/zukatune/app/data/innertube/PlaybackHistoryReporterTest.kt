@@ -378,4 +378,37 @@ class PlaybackHistoryReporterTest {
         assertEquals(4, authExpiredCount.get())
         assertFalse(currentDataSyncId != null)
     }
+
+    @Test
+    fun `rejects non-HTTPS or non-YouTube hosts in sendAuthenticatedPlaybackPing`() = runTest {
+        assertTrue(InnerTubeClient.isAllowedAuthHost("music.youtube.com"))
+        assertTrue(InnerTubeClient.isAllowedAuthHost("s.youtube.com"))
+        assertTrue(InnerTubeClient.isAllowedAuthHost("youtube.com"))
+        assertFalse(InnerTubeClient.isAllowedAuthHost("evil.com"))
+        assertFalse(InnerTubeClient.isAllowedAuthHost("youtube.com.evil.com"))
+
+        val requestCount = AtomicInteger(0)
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                requestCount.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = InnerTubeClient(
+            httpClient = okHttp,
+            sessionProvider = { AuthSession(cookie = "SAPISID=secret_sapisid; SID=secret_sid") }
+        )
+
+        assertEquals(-1, client.sendAuthenticatedPlaybackPing("http://music.youtube.com/api/stats/playback", emptyMap()))
+        assertEquals(-1, client.sendAuthenticatedPlaybackPing("https://evil.com/steal", emptyMap()))
+        assertEquals(-1, client.sendAuthenticatedPlaybackPing("https://youtube.com.evil.com/steal", emptyMap()))
+        assertEquals(0, requestCount.get())
+    }
 }

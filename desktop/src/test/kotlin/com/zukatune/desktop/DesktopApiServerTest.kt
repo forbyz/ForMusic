@@ -1,7 +1,11 @@
 package com.zukatune.desktop
 
+import com.zukatune.app.data.network.NetworkClient
 import com.zukatune.app.model.AudioQuality
 import com.zukatune.app.model.Song
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -140,7 +144,6 @@ class DesktopApiServerTest {
             exe,
             "--headless=new",
             "--remote-debugging-port=$cdpPort",
-            "--remote-allow-origins=*",
             "--window-size=1280,840",
             "--user-data-dir=${profile.absolutePath}",
             "--no-first-run",
@@ -240,16 +243,70 @@ class DesktopApiServerTest {
         return ((res?.get("result") as? JsonObject)?.get("value") as? JsonPrimitive)?.booleanOrNull
     }
 
+    @Test
+    fun `rejects cross-origin, cross-site, and foreign Host API requests with 403`() {
+        val paths = PortablePaths.forDataDir(tempFolder.newFolder("csrf-data"))
+        val container = DesktopContainer(paths)
+        val server = DesktopApiServer(container, preferredPort = 0, enableAutoShutdown = false)
+        server.start()
+
+        try {
+            val base = server.baseUrl
+            val client = NetworkClient.okHttpClient
+
+            val okResp = client.newCall(Request.Builder().url("$base/api/health").get().build()).execute()
+            assertEquals(200, okResp.code)
+            assertEquals("nosniff", okResp.header("X-Content-Type-Options"))
+            assertEquals("DENY", okResp.header("X-Frame-Options"))
+            okResp.close()
+
+            val badOrigin = client.newCall(
+                Request.Builder()
+                    .url("$base/api/account/logout")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .header("Origin", "https://evil.example")
+                    .build()
+            ).execute()
+            assertEquals(403, badOrigin.code)
+            badOrigin.close()
+
+            val badFetchSite = client.newCall(
+                Request.Builder()
+                    .url("$base/api/account")
+                    .get()
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .build()
+            ).execute()
+            assertEquals(403, badFetchSite.code)
+            badFetchSite.close()
+
+            val badHost = client.newCall(
+                Request.Builder()
+                    .url("$base/api/account")
+                    .get()
+                    .header("Host", "evil.example:${server.port}")
+                    .build()
+            ).execute()
+            assertEquals(403, badHost.code)
+            badHost.close()
+        } finally {
+            server.close()
+            container.close()
+        }
+    }
+
     private fun request(
         base: String,
         method: String,
         path: String,
-        jsonBody: String? = null
+        jsonBody: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): Pair<Int, ByteArray> {
         val conn = URL("$base$path").openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 3000
         conn.readTimeout = 3000
+        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         if (jsonBody != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")

@@ -157,7 +157,6 @@ class DesktopGoogleLoginManagerTest {
             exe,
             "--headless=new",
             "--remote-debugging-port=$cdpPort",
-            "--remote-allow-origins=*",
             "--user-data-dir=${profile.absolutePath}",
             "--no-first-run",
             "--no-default-browser-check",
@@ -208,11 +207,44 @@ class DesktopGoogleLoginManagerTest {
 
             manager.sendCdpCommand(browserWs!!, "Browser.close", timeoutMs = 2_000L)
             assertNull(DesktopGoogleLoginManager.parseYtCfgPair(null).first)
+            assertNull(manager.sendCdpCommand("ws://evil.example:9222/devtools/page/1", "Runtime.evaluate"))
         } finally {
             if (proc.isAlive) proc.destroyForcibly()
             manager.close()
             container.close()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun `encrypts stored auth session with DPAPI on Windows and migrates legacy plaintext`() {
+        val paths = PortablePaths.forDataDir(tempFolder.newFolder("dpapi-data"))
+        DesktopDatabase(paths.dbFile).use { db ->
+            val store = DesktopAccountStore(db)
+            val saved = store.saveLogin("SAPISID=secret_cookie_token_999; SID=sid_abc")
+            assertTrue(saved)
+
+            val rawSetting = db.getSetting("auth_session_json").orEmpty()
+            if (DesktopSecretCrypto.isWindows()) {
+                assertTrue("Expected DPAPI-encrypted payload", rawSetting.startsWith("dpapi:v1:"))
+                assertTrue("Plaintext cookie must not appear in DB", !rawSetting.contains("secret_cookie_token_999"))
+            }
+
+            val reloaded = DesktopAccountStore(db)
+            assertEquals("SAPISID=secret_cookie_token_999; SID=sid_abc", reloaded.currentSession()?.cookie)
+
+            // Legacy plaintext JSON migrates to encrypted on load
+            db.setSetting(
+                "auth_session_json",
+                """{"cookie":"SAPISID=legacy_cookie_123; SID=legacy_sid"}"""
+            )
+            val migrated = DesktopAccountStore(db)
+            assertEquals("SAPISID=legacy_cookie_123; SID=legacy_sid", migrated.currentSession()?.cookie)
+            if (DesktopSecretCrypto.isWindows()) {
+                val migratedRaw = db.getSetting("auth_session_json").orEmpty()
+                assertTrue(migratedRaw.startsWith("dpapi:v1:"))
+                assertTrue(!migratedRaw.contains("legacy_cookie_123"))
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -232,10 +233,25 @@ class LoginActivity : ComponentActivity() {
             if (!visitorData.isNullOrBlank()) putExtra(EXTRA_VISITOR_DATA, visitorData)
         }
         setResult(Activity.RESULT_OK, data)
+        clearWebViewSessionData(webView)
         finish()
     }
 
+    private fun clearWebViewSessionData(view: WebView?) {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        runCatching {
+            view?.clearCache(true)
+            view?.clearHistory()
+        }
+    }
+
     override fun onDestroy() {
+        clearWebViewSessionData(webView)
         webView?.apply {
             stopLoading()
             webChromeClient = null

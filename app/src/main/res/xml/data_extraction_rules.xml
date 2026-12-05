@@ -2,8 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="zukatune_auth.xml" />
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_webview_login" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="zukatune_auth.xml" />
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_webview_login" />
     </device-transfer>
 </data-extraction-rules>
