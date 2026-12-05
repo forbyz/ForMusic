@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">ZukaTune</string>
+    <string name="login_cancel">Batal</string>
+    <string name="login_title">Login YouTube Music</string>
+    <string name="login_done">Selesai</string>
+</resources>
